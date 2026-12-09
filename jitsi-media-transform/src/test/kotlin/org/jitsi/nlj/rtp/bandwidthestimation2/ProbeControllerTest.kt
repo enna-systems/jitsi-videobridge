@@ -1126,6 +1126,25 @@ class ProbeControllerTest : FreeSpec() {
             probeController.demandAndProcess(fixture).size shouldBe 1
         }
 
+        "RenewedDemandAfterIdleDoesNotInheritThePreviousBackoff" {
+            val (fixture, probeController) = recoveryFixture()
+            // Keep asking without increasing the estimate. The fourth probe schedules the next one 8 s later.
+            for (second in 0..7) {
+                val expected = if (second in setOf(0, 1, 3, 7)) 1 else 0
+                probeController.demandAndProcess(fixture).size shouldBe expected
+                fixture.advanceTime(1.secs)
+            }
+
+            // Demand expires after 2 s. The periodic process observes the idle period before demand returns.
+            fixture.advanceTime(2.secs)
+            probeController.process(fixture.currentTime()).isEmpty() shouldBe true
+            probeController.demandAndProcess(fixture).size shouldBe 1
+            fixture.advanceTime(900.ms)
+            probeController.demandAndProcess(fixture).isEmpty() shouldBe true
+            fixture.advanceTime(100.ms)
+            probeController.demandAndProcess(fixture).size shouldBe 1
+        }
+
         "RecoveryProbeResultAfterTimeoutIsNoSuccess" {
             val (fixture, probeController) = recoveryFixture()
             probeController.demandAndProcess(fixture).size shouldBe 1

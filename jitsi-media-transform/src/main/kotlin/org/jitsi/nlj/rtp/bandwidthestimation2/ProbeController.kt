@@ -567,6 +567,7 @@ class ProbeController(
         if (Duration.between(lastDemand, atTime) > config.recoveryDemandTimeout) {
             // Demand is met: start again quickly the next time it is not.
             recoveryProbingInterval = config.recoveryProbingMinInterval
+            nextRecoveryProbeTime = Instant.MIN
             recoveryProbePending = false
             return false
         }
