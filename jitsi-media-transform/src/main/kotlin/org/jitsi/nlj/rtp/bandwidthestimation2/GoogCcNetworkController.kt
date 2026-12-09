@@ -622,7 +622,8 @@ class GoogCcNetworkController(
         val dataWindow: DataSize?,
         val pushbackTarget: Bandwidth,
         /* Additions to the fields from goog_cc_printer */
-        val inAlr: Boolean
+        val inAlr: Boolean,
+        val recoveryProbes: Int
     ) {
         fun toJson(): ObjectNode {
             return JsonNodeFactory.instance.objectNode().apply {
@@ -645,6 +646,7 @@ class GoogCcNetworkController(
                 put("data_window", dataWindow?.bytes?.toDouble() ?: Double.NaN)
                 put("pushback_target", pushbackTarget.bps)
                 put("in_alr", inAlr)
+                put("recovery_probes", recoveryProbes)
             }
         }
 
@@ -668,6 +670,7 @@ class GoogCcNetworkController(
                 addField("data_window", dataWindow?.bytes ?: Double.NaN)
                 addField("pushback_target", pushbackTarget.bps)
                 addField("in_alr", inAlr)
+                addField("recovery_probes", recoveryProbes)
             }
         }
     }
@@ -698,7 +701,8 @@ class GoogCcNetworkController(
             lossBasedState = lastLossBasedState,
             dataWindow = currentDataWindow,
             pushbackTarget = lastPushbackTargetRate,
-            inAlr = previouslyInAlr
+            inAlr = previouslyInAlr,
+            recoveryProbes = probeController.numRecoveryProbes
         )
     }
 

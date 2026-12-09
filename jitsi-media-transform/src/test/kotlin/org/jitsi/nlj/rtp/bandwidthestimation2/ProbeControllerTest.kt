@@ -1028,13 +1028,45 @@ class ProbeControllerTest : FreeSpec() {
         "RecoveryProbeWhileDemandAboveEstimate" {
             val (fixture, probeController) = recoveryFixture()
 
-            probeController.onDemandAboveEstimate(fixture.currentTime())
-            val probes = probeController.process(fixture.currentTime())
+            val probes = probeController.demandAndProcess(fixture)
             probes.size shouldBe 1
             probes[0].targetDataRate shouldBe 1000.bps
+            probeController.numRecoveryProbes shouldBe 1
 
-            // A successful probe leads to a further probe, as during initial probing.
-            probeController.estimate(900.bps, fixture).map { it.targetDataRate } shouldBe listOf(1800.bps)
+            // The next step does not follow from the result alone, unlike initial probing ...
+            fixture.advanceTime(100.ms)
+            probeController.estimate(900.bps, fixture).isEmpty() shouldBe true
+            // ... but as soon as the bridge asks for more again, without waiting for the interval.
+            fixture.advanceTime(30.ms)
+            probeController.demandAndProcess(fixture).map { it.targetDataRate } shouldBe listOf(1800.bps)
+            probeController.numRecoveryProbes shouldBe 2
+        }
+
+        "RecoveryProbingStopsWhenDemandIsMet" {
+            val (fixture, probeController) = recoveryFixture()
+            probeController.demandAndProcess(fixture).size shouldBe 1
+
+            // The probe raises the estimate to what the bridge wants to forward: it stops asking for padding.
+            fixture.advanceTime(100.ms)
+            probeController.estimate(900.bps, fixture).isEmpty() shouldBe true
+            repeat(100) {
+                fixture.advanceTime(25.ms)
+                probeController.process(fixture.currentTime()).isEmpty() shouldBe true
+            }
+            probeController.numRecoveryProbes shouldBe 1
+        }
+
+        "NoRecoveryProbeOnDemandFromBeforeTheIncrease" {
+            val (fixture, probeController) = recoveryFixture()
+            probeController.demandAndProcess(fixture).size shouldBe 1
+
+            // A padding request that was already on its way when the estimate went up does not count.
+            fixture.advanceTime(100.ms)
+            probeController.estimate(900.bps, fixture)
+            fixture.advanceTime(10.ms)
+            probeController.demandAndProcess(fixture).isEmpty() shouldBe true
+            fixture.advanceTime(15.ms)
+            probeController.demandAndProcess(fixture).size shouldBe 1
         }
 
         "NoRecoveryProbeWithoutRecentDemand" {
@@ -1045,26 +1077,29 @@ class ProbeControllerTest : FreeSpec() {
             probeController.process(fixture.currentTime()).isEmpty() shouldBe true
         }
 
-        "NoRecoveryProbeWhenLossLimited" {
-            val (fixture, probeController) = recoveryFixture()
+        "NoRecoveryProbeWhenLimited" {
+            listOf(
+                BandwidthLimitedCause.kLossLimitedBwe,
+                BandwidthLimitedCause.kDelayBasedLimitedDelayIncreased,
+                BandwidthLimitedCause.kRttBasedBackOffHighRtt
+            ).forEach { cause ->
+                val (fixture, probeController) = recoveryFixture()
 
-            probeController.setEstimatedBitrate(500.bps, BandwidthLimitedCause.kLossLimitedBwe, fixture.currentTime())
-            probeController.onDemandAboveEstimate(fixture.currentTime())
-            probeController.process(fixture.currentTime()).isEmpty() shouldBe true
+                probeController.setEstimatedBitrate(500.bps, cause, fixture.currentTime())
+                probeController.demandAndProcess(fixture).isEmpty() shouldBe true
 
-            // As soon as the limit is gone, probe without waiting for the interval.
-            fixture.advanceTime(100.ms)
-            probeController.estimate(500.bps, fixture)
-            probeController.onDemandAboveEstimate(fixture.currentTime())
-            probeController.process(fixture.currentTime()).size shouldBe 1
+                // As soon as the limit is gone, probe without waiting for the interval.
+                fixture.advanceTime(100.ms)
+                probeController.estimate(500.bps, fixture)
+                probeController.demandAndProcess(fixture).size shouldBe 1
+            }
         }
 
         "RecoveryProbingBacksOffWhileProbesFail" {
             val (fixture, probeController) = recoveryFixture()
             fun probeAfter(delay: Duration): Boolean {
                 fixture.advanceTime(delay)
-                probeController.onDemandAboveEstimate(fixture.currentTime())
-                val sent = probeController.process(fixture.currentTime()).isNotEmpty()
+                val sent = probeController.demandAndProcess(fixture).isNotEmpty()
                 // The probe does not raise the estimate.
                 probeController.estimate(500.bps, fixture).isEmpty() shouldBe true
                 return sent
@@ -1082,24 +1117,42 @@ class ProbeControllerTest : FreeSpec() {
             // A successful probe resets the interval.
             fixture.advanceTime(100.ms)
             probeController.estimate(2000.bps, fixture)
-            fixture.advanceTime(8.secs)
-            probeController.onDemandAboveEstimate(fixture.currentTime())
-            probeController.process(fixture.currentTime()).size shouldBe 1
+            fixture.advanceTime(30.ms)
+            probeController.demandAndProcess(fixture).size shouldBe 1
             probeController.estimate(2000.bps, fixture)
+            fixture.advanceTime(900.ms)
+            probeController.demandAndProcess(fixture).isEmpty() shouldBe true
+            fixture.advanceTime(200.ms)
+            probeController.demandAndProcess(fixture).size shouldBe 1
+        }
+
+        "RecoveryProbeResultAfterTimeoutIsNoSuccess" {
+            val (fixture, probeController) = recoveryFixture()
+            probeController.demandAndProcess(fixture).size shouldBe 1
+
+            // The estimate rises on its own long after the probe: the next probe still waits for the interval.
+            fixture.advanceTime(1500.ms)
+            probeController.estimate(600.bps, fixture)
+            fixture.advanceTime(30.ms)
+            probeController.demandAndProcess(fixture).size shouldBe 1
             fixture.advanceTime(1100.ms)
-            probeController.onDemandAboveEstimate(fixture.currentTime())
-            probeController.process(fixture.currentTime()).size shouldBe 1
+            probeController.demandAndProcess(fixture).isEmpty() shouldBe true
         }
 
         "RecoveryProbingNeverExceedsMaxBitrate" {
             val (fixture, probeController) = recoveryFixture()
             probeController.estimate(kMaxBitrate - 100.bps, fixture)
+            fixture.advanceTime(30.ms)
 
-            probeController.onDemandAboveEstimate(fixture.currentTime())
-            val probes = probeController.process(fixture.currentTime())
+            val probes = probeController.demandAndProcess(fixture)
             probes.size shouldBe 1
             probes[0].targetDataRate shouldBe kMaxBitrate
         }
+    }
+
+    private fun ProbeController.demandAndProcess(fixture: ProbeControllerFixture): List<ProbeClusterConfig> {
+        onDemandAboveEstimate(fixture.currentTime())
+        return process(fixture.currentTime())
     }
 
     private fun ProbeController.estimate(bitrate: Bandwidth, fixture: ProbeControllerFixture) =

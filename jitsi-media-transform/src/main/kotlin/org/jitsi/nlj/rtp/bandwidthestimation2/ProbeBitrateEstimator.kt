@@ -122,11 +122,13 @@ class ProbeBitrateEstimator(
             )
             return null
         }
-        logger.info(
+        // debug instead of libwebrtc's info (enna fork): logged for every feedback packet of a cluster, and recovery
+        // probing sends clusters for as long as a receiver is short of bandwidth.
+        logger.debug {
             "Probing successful [cluster id: $clusterId] " +
                 "[send: $sendSize / $sendInterval = $sendRate]" +
                 "[receive: $receiveSize / $receiveInterval = $receiveRate]"
-        )
+        }
 
         var res = min(sendRate, receiveRate)
         // If we're receiving at significantly lower bitrate than we were sending at,

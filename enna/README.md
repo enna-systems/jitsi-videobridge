@@ -25,10 +25,16 @@ estimate and the delay-based estimator can raise it by at most 1.5 times the ack
 small delay variations keep resetting.
 
 Fix: whenever the bridge requests padding (its ideal bitrate exceeds the estimate), `RtpSenderImpl` reports this to
-the engine, and `ProbeController` sends a probe cluster at twice the estimate, with further exponential probes on
-success like initial probing. Probes are refused while loss or delay limited, as in libwebrtc. The interval starts
-at 1 s and doubles after each probe that did not raise the estimate, up to 30 s. The behaviour can be switched off
-with `jmt.bwe.estimator.GoogleCc2.recovery-probing = false`.
+the engine, and `ProbeController` sends one probe cluster at twice the estimate. Probes are refused while loss or
+delay limited, as in libwebrtc. When a probe raises the estimate, the next one follows as soon as the bridge asks
+for padding again; it stops asking once the estimate covers what it wants to forward, so the probes do not climb
+beyond that (at most twice the ideal bitrate). Otherwise the interval starts at 1 s and doubles after each probe
+that did not raise the estimate within 1 s, up to 30 s. The behaviour can be switched off with
+`jmt.bwe.estimator.GoogleCc2.recovery-probing = false`.
+
+The number of recovery probes per receiver is in the endpoint debug state (`network_controller.recovery_probes`).
+"Probing successful" is logged at debug instead of info, because it is written for every feedback packet of a
+cluster.
 
 ## Build
 

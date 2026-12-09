@@ -132,12 +132,16 @@ class ProbeControllerConfig(
     val recoveryProbing: Boolean = false,
     // How long a padding request counts as demand above the estimate.
     val recoveryDemandTimeout: Duration = 2.secs,
+    // After the estimate went up, only a padding request at least this much later shows that the bridge still
+    // wants more. It stops asking once the estimate covers what it wants to forward.
+    val recoveryDemandConfirmation: Duration = 20.ms,
     val recoveryProbeScale: Double = 2.0,
     // The interval doubles after a probe that did not raise the estimate, up to the max.
     val recoveryProbingMinInterval: Duration = 1.secs,
     val recoveryProbingMaxInterval: Duration = 30.secs,
-    // Raise the estimate by more than this factor for a probe to count as successful.
+    // A probe counts as successful when the estimate rises by more than this factor within the result timeout.
     val recoveryProbeSuccessRatio: Double = 1.1,
+    val recoveryProbeResultTimeout: Duration = 1.secs,
 )
 
 /* Reason that bandwidth estimate is limited. Bandwidth estimate can be limited
@@ -191,9 +195,17 @@ class ProbeController(
     // Written by the bridge's probing thread.
     @Volatile
     private var lastDemandAboveEstimate = Instant.MIN
+    private var lastEstimateIncrease = Instant.MIN
     private var recoveryProbingInterval = config.recoveryProbingMinInterval
     private var nextRecoveryProbeTime = Instant.MIN
+    private var lastRecoveryProbeTime = Instant.MIN
     private var estimateAtLastRecoveryProbe = Bandwidth.ZERO
+
+    // The last recovery probe has not raised the estimate (yet).
+    private var recoveryProbePending = false
+
+    var numRecoveryProbes = 0
+        private set
 
     fun setBitrates(
         minBitrate: Bandwidth,
@@ -349,6 +361,18 @@ class ProbeController(
         if (bitrate < kBitrateDropThreshold * estimatedBitrate) {
             timeOfLastLargeDrop = atTime
             bitrateBeforeLastLargeDrop = estimatedBitrate
+        }
+        if (bitrate > estimatedBitrate) {
+            lastEstimateIncrease = atTime
+        }
+        if (recoveryProbePending &&
+            bitrate > estimateAtLastRecoveryProbe * config.recoveryProbeSuccessRatio &&
+            Duration.between(lastRecoveryProbeTime, atTime) <= config.recoveryProbeResultTimeout
+        ) {
+            // The probe found more bandwidth: go on without waiting, as long as the bridge still wants more.
+            recoveryProbePending = false
+            recoveryProbingInterval = config.recoveryProbingMinInterval
+            nextRecoveryProbeTime = atTime
         }
         estimatedBitrate = bitrate
 
@@ -539,31 +563,50 @@ class ProbeController(
         if (!config.recoveryProbing) {
             return false
         }
-        if (Duration.between(lastDemandAboveEstimate, atTime) > config.recoveryDemandTimeout) {
+        val lastDemand = lastDemandAboveEstimate
+        if (Duration.between(lastDemand, atTime) > config.recoveryDemandTimeout) {
             // Demand is met: start again quickly the next time it is not.
             recoveryProbingInterval = config.recoveryProbingMinInterval
-            estimateAtLastRecoveryProbe = Bandwidth.ZERO
+            recoveryProbePending = false
             return false
         }
-        return atTime >= nextRecoveryProbeTime
+        if (atTime < nextRecoveryProbeTime) {
+            return false
+        }
+        if (lastDemand < lastEstimateIncrease + config.recoveryDemandConfirmation) {
+            // The estimate went up and the bridge has not asked for more since. This keeps the probes from climbing
+            // beyond what the bridge wants to forward.
+            return false
+        }
+        return when (bandwidthLimitedCause) {
+            // initiateProbing refuses these, as in libwebrtc; try again on a later process interval.
+            BandwidthLimitedCause.kRttBasedBackOffHighRtt,
+            BandwidthLimitedCause.kDelayBasedLimitedDelayIncreased,
+            BandwidthLimitedCause.kLossLimitedBwe -> false
+            else -> true
+        }
     }
 
     private fun initiateRecoveryProbe(atTime: Instant): MutableList<ProbeClusterConfig> {
-        val lastProbeFailed = estimateAtLastRecoveryProbe > Bandwidth.ZERO &&
-            estimatedBitrate <= estimateAtLastRecoveryProbe * config.recoveryProbeSuccessRatio
-        val interval = if (lastProbeFailed) {
+        val interval = if (recoveryProbePending) {
             min(recoveryProbingInterval.multipliedBy(2), config.recoveryProbingMaxInterval)
         } else {
-            config.recoveryProbingMinInterval
+            recoveryProbingInterval
         }
-        val probes = initiateProbing(atTime, listOf(estimatedBitrate * config.recoveryProbeScale), true)
-        // Probing is refused while loss or delay limited; try again on the next process interval then.
-        if (probes.isNotEmpty()) {
-            logger.debug { "Recovery probe at ${probes.first().targetDataRate}, next in $interval" }
-            recoveryProbingInterval = interval
-            nextRecoveryProbeTime = atTime + interval
-            estimateAtLastRecoveryProbe = estimatedBitrate
+        // One cluster per step: the next step waits for the result and for the bridge to ask again, see
+        // timeForRecoveryProbe. Exponential probing would climb to the max bitrate regardless of demand.
+        val probes = initiateProbing(atTime, listOf(estimatedBitrate * config.recoveryProbeScale), false)
+        if (probes.isEmpty()) {
+            nextRecoveryProbeTime = atTime + config.recoveryProbingMinInterval
+            return probes
         }
+        logger.debug { "Recovery probe at ${probes.first().targetDataRate}, next in $interval" }
+        numRecoveryProbes++
+        recoveryProbePending = true
+        recoveryProbingInterval = interval
+        lastRecoveryProbeTime = atTime
+        nextRecoveryProbeTime = atTime + interval
+        estimateAtLastRecoveryProbe = estimatedBitrate
         return probes
     }
 
