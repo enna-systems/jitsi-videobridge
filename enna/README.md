@@ -7,10 +7,34 @@ Flexible VP9's scalability structure describes spatial layers but not all tempor
 layer appeared, the parser copied T0's dependencies without including T0 itself. The allocator therefore saw only
 the incremental bitrate of T1/T2 and could select a stream exceeding the receiver's actual bandwidth budget.
 The fix adds temporal dependencies and conditional spatial dependencies, including out-of-order layer discovery.
-K-SVC still excludes lower spatial delta layers. VP8/H.264 and the network bandwidth estimator are unchanged.
+K-SVC still excludes lower spatial delta layers. VP8/H.264 are unchanged.
 
 Five regression tests cover cumulative temporal rates, scalability-structure refresh with retained measurements,
 K-SVC, full SVC and non-flexible VP9. Before the fix, four fail and the non-flexible control passes.
+
+## Bandwidth estimate recovery (GoogleCc2)
+
+After a short drop (Wi-Fi interference, a burst from a sender without simulcast) the estimate for a receiver could
+stay at the 30 kbps minimum for minutes, so the bridge suspended all video to that receiver although the link had
+recovered. Reproduced on dev on 2026-12-09: receiver throttled to 50 kbps for 25 s, afterwards six minutes at
+30–39 kbps without recovery.
+
+Cause: libwebrtc recovers through its encoder, pacer and ALR probes. The bridge has none of these: after the
+initial probes, `BandwidthProbing` only pads up to the current estimate, so the acknowledged rate never exceeds the
+estimate and the delay-based estimator can raise it by at most 1.5 times the acknowledged rate per step, which
+small delay variations keep resetting.
+
+Fix: whenever the bridge requests padding (its ideal bitrate exceeds the estimate), `RtpSenderImpl` reports this to
+the engine, and `ProbeController` sends one probe cluster at twice the estimate. Probes are refused while loss or
+delay limited, as in libwebrtc. When a probe raises the estimate, the next one follows as soon as the bridge asks
+for padding again; it stops asking once the estimate covers what it wants to forward, so the probes do not climb
+beyond that (at most twice the ideal bitrate). Otherwise the interval starts at 1 s and doubles after each probe
+that did not raise the estimate within 1 s, up to 30 s. The behaviour can be switched off with
+`jmt.bwe.estimator.GoogleCc2.recovery-probing = false`.
+
+The number of recovery probes per receiver is in the endpoint debug state (`network_controller.recovery_probes`).
+"Probing successful" is logged at debug instead of info, because it is written for every feedback packet of a
+cluster.
 
 ## Build
 

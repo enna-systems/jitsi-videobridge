@@ -19,6 +19,7 @@ package org.jitsi.nlj.rtp.bandwidthestimation2
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import com.fasterxml.jackson.databind.node.ObjectNode
+import org.jitsi.nlj.rtp.bandwidthestimation.BandwidthEstimatorConfig
 import org.jitsi.nlj.util.Bandwidth
 import org.jitsi.nlj.util.DataSize
 import org.jitsi.nlj.util.bps
@@ -99,6 +100,11 @@ class GoogCcNetworkController(
         maybeTriggerOnNetworkChanged(update, msg.atTime)
 
         return update
+    }
+
+    /** The bridge wants to forward more than the current estimate; see [ProbeController.onDemandAboveEstimate]. */
+    fun onDemandAboveEstimate(atTime: Instant) {
+        probeController.onDemandAboveEstimate(atTime)
     }
 
     override fun onProcessInterval(msg: ProcessInterval): NetworkControlUpdate {
@@ -616,7 +622,8 @@ class GoogCcNetworkController(
         val dataWindow: DataSize?,
         val pushbackTarget: Bandwidth,
         /* Additions to the fields from goog_cc_printer */
-        val inAlr: Boolean
+        val inAlr: Boolean,
+        val recoveryProbes: Int
     ) {
         fun toJson(): ObjectNode {
             return JsonNodeFactory.instance.objectNode().apply {
@@ -639,6 +646,7 @@ class GoogCcNetworkController(
                 put("data_window", dataWindow?.bytes?.toDouble() ?: Double.NaN)
                 put("pushback_target", pushbackTarget.bps)
                 put("in_alr", inAlr)
+                put("recovery_probes", recoveryProbes)
             }
         }
 
@@ -662,6 +670,7 @@ class GoogCcNetworkController(
                 addField("data_window", dataWindow?.bytes ?: Double.NaN)
                 addField("pushback_target", pushbackTarget.bps)
                 addField("in_alr", inAlr)
+                addField("recovery_probes", recoveryProbes)
             }
         }
     }
@@ -692,7 +701,8 @@ class GoogCcNetworkController(
             lossBasedState = lastLossBasedState,
             dataWindow = currentDataWindow,
             pushbackTarget = lastPushbackTargetRate,
-            inAlr = previouslyInAlr
+            inAlr = previouslyInAlr,
+            recoveryProbes = probeController.numRecoveryProbes
         )
     }
 
@@ -703,7 +713,11 @@ class GoogCcNetworkController(
     private val limitProbesLowerThanThroughputEstimate = true
     private val rateControlSettings = googCcConfig.rateControlSettings
 
-    private val probeController = ProbeController(logger, diagnosticContext)
+    private val probeController = ProbeController(
+        logger,
+        diagnosticContext,
+        ProbeControllerConfig(recoveryProbing = BandwidthEstimatorConfig.recoveryProbing)
+    )
     private val congestionWindowPushbackController = if (rateControlSettings.useCongestionWindowPushback()) {
         CongestionWindowPushbackController()
     } else {

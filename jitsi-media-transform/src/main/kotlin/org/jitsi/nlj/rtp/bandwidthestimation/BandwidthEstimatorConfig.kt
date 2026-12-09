@@ -29,6 +29,11 @@ class BandwidthEstimatorConfig {
             "jmt.bwe.estimator.max-bw".from(JitsiConfig.newConfig)
                 .convertFrom<String> { Bandwidth.fromString(it) }
         }
+
+        /** Probe again while the bridge wants more than the estimate (GoogleCc2 only, see ProbeControllerConfig). */
+        val recoveryProbing: Boolean by config {
+            "jmt.bwe.estimator.GoogleCc2.recovery-probing".from(JitsiConfig.newConfig)
+        }
     }
 }
 

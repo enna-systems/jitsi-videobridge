@@ -257,6 +257,11 @@ class GoogCcTransportCcEngine(
         }, processInterval, processInterval, TimeUnit.MILLISECONDS)
     }
 
+    /** Called from the bridge's probing thread; only records a timestamp, so no lock is needed. */
+    override fun onPaddingRequested() {
+        (networkController as GoogCcNetworkController).onDemandAboveEstimate(clock.instant())
+    }
+
     @Synchronized
     override fun stop() {
         // Stop bitrateProber from initiating any new probes

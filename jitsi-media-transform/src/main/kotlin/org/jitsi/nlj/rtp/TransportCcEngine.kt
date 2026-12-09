@@ -65,6 +65,12 @@ abstract class TransportCcEngine : RtcpListener {
 
     abstract fun start()
 
+    /**
+     * Called when the bridge asks for padding because the media it wants to forward needs more than the current
+     * estimate (ideal bitrate above the bandwidth estimate). Engines can use this to probe for more bandwidth.
+     */
+    open fun onPaddingRequested() {}
+
     abstract fun stop()
 
     abstract class StatisticsSnapshot {
