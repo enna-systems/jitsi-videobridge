@@ -19,6 +19,7 @@ package org.jitsi.nlj.rtp.bandwidthestimation2
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
 import com.fasterxml.jackson.databind.node.ObjectNode
+import org.jitsi.nlj.rtp.bandwidthestimation.BandwidthEstimatorConfig
 import org.jitsi.nlj.util.Bandwidth
 import org.jitsi.nlj.util.DataSize
 import org.jitsi.nlj.util.bps
@@ -99,6 +100,11 @@ class GoogCcNetworkController(
         maybeTriggerOnNetworkChanged(update, msg.atTime)
 
         return update
+    }
+
+    /** The bridge wants to forward more than the current estimate; see [ProbeController.onDemandAboveEstimate]. */
+    fun onDemandAboveEstimate(atTime: Instant) {
+        probeController.onDemandAboveEstimate(atTime)
     }
 
     override fun onProcessInterval(msg: ProcessInterval): NetworkControlUpdate {
@@ -703,7 +709,11 @@ class GoogCcNetworkController(
     private val limitProbesLowerThanThroughputEstimate = true
     private val rateControlSettings = googCcConfig.rateControlSettings
 
-    private val probeController = ProbeController(logger, diagnosticContext)
+    private val probeController = ProbeController(
+        logger,
+        diagnosticContext,
+        ProbeControllerConfig(recoveryProbing = BandwidthEstimatorConfig.recoveryProbing)
+    )
     private val congestionWindowPushbackController = if (rateControlSettings.useCongestionWindowPushback()) {
         CongestionWindowPushbackController()
     } else {

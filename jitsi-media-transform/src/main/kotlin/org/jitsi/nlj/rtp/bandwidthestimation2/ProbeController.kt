@@ -27,6 +27,7 @@ import org.jitsi.utils.logging.TimeSeriesLogger
 import org.jitsi.utils.logging2.Logger
 import org.jitsi.utils.logging2.createChildLogger
 import org.jitsi.utils.max
+import org.jitsi.utils.min
 import org.jitsi.utils.ms
 import org.jitsi.utils.secs
 import java.time.Duration
@@ -124,6 +125,19 @@ class ProbeControllerConfig(
     // Scale factor of the max allocated bitrate. Used when deciding if a probe
     // can be skiped due to that the estimate is already high enough.
     val skipProbeMaxAllocatedScale: Double = 1.0,
+
+    // Not in libwebrtc (enna fork): probe while the bridge wants to forward more than the estimate. libwebrtc
+    // recovers through its encoder and pacer, which the bridge does not have; it only pads up to its own estimate,
+    // so after a drop the estimate cannot rise above the acknowledged rate and stays near the minimum.
+    val recoveryProbing: Boolean = false,
+    // How long a padding request counts as demand above the estimate.
+    val recoveryDemandTimeout: Duration = 2.secs,
+    val recoveryProbeScale: Double = 2.0,
+    // The interval doubles after a probe that did not raise the estimate, up to the max.
+    val recoveryProbingMinInterval: Duration = 1.secs,
+    val recoveryProbingMaxInterval: Duration = 30.secs,
+    // Raise the estimate by more than this factor for a probe to count as successful.
+    val recoveryProbeSuccessRatio: Double = 1.1,
 )
 
 /* Reason that bandwidth estimate is limited. Bandwidth estimate can be limited
@@ -173,6 +187,13 @@ class ProbeController(
     private val inRapidRecoveryExperiment = false
 
     private var nextProbeClusterId = 1
+
+    // Written by the bridge's probing thread.
+    @Volatile
+    private var lastDemandAboveEstimate = Instant.MIN
+    private var recoveryProbingInterval = config.recoveryProbingMinInterval
+    private var nextRecoveryProbeTime = Instant.MIN
+    private var estimateAtLastRecoveryProbe = Bandwidth.ZERO
 
     fun setBitrates(
         minBitrate: Bandwidth,
@@ -361,6 +382,11 @@ class ProbeController(
         return mutableListOf()
     }
 
+    /** The bridge asked for padding: it wants to forward more than the current estimate. */
+    fun onDemandAboveEstimate(atTime: Instant) {
+        lastDemandAboveEstimate = atTime
+    }
+
     fun enablePeriodicAlrProbing(enable: Boolean) {
         enablePeriodicAlrProbing = enable
     }
@@ -503,7 +529,42 @@ class ProbeController(
         if (timeForAlrProbe(atTime) || timeForNetworkStateProbe(atTime)) {
             return initiateProbing(atTime, listOf(estimatedBitrate * config.alrProbeScale), true)
         }
+        if (timeForRecoveryProbe(atTime)) {
+            return initiateRecoveryProbe(atTime)
+        }
         return mutableListOf()
+    }
+
+    private fun timeForRecoveryProbe(atTime: Instant): Boolean {
+        if (!config.recoveryProbing) {
+            return false
+        }
+        if (Duration.between(lastDemandAboveEstimate, atTime) > config.recoveryDemandTimeout) {
+            // Demand is met: start again quickly the next time it is not.
+            recoveryProbingInterval = config.recoveryProbingMinInterval
+            estimateAtLastRecoveryProbe = Bandwidth.ZERO
+            return false
+        }
+        return atTime >= nextRecoveryProbeTime
+    }
+
+    private fun initiateRecoveryProbe(atTime: Instant): MutableList<ProbeClusterConfig> {
+        val lastProbeFailed = estimateAtLastRecoveryProbe > Bandwidth.ZERO &&
+            estimatedBitrate <= estimateAtLastRecoveryProbe * config.recoveryProbeSuccessRatio
+        val interval = if (lastProbeFailed) {
+            min(recoveryProbingInterval.multipliedBy(2), config.recoveryProbingMaxInterval)
+        } else {
+            config.recoveryProbingMinInterval
+        }
+        val probes = initiateProbing(atTime, listOf(estimatedBitrate * config.recoveryProbeScale), true)
+        // Probing is refused while loss or delay limited; try again on the next process interval then.
+        if (probes.isNotEmpty()) {
+            logger.debug { "Recovery probe at ${probes.first().targetDataRate}, next in $interval" }
+            recoveryProbingInterval = interval
+            nextRecoveryProbeTime = atTime + interval
+            estimateAtLastRecoveryProbe = estimatedBitrate
+        }
+        return probes
     }
 
     private enum class State {

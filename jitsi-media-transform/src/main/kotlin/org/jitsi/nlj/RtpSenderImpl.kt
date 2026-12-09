@@ -259,8 +259,10 @@ class RtpSenderImpl(
         }
     }
 
-    override fun sendProbing(mediaSsrcs: Collection<Long>, numBytes: Int): Int =
-        probingDataSender.sendProbing(mediaSsrcs, numBytes, null)
+    override fun sendProbing(mediaSsrcs: Collection<Long>, numBytes: Int): Int {
+        transportCcEngine.onPaddingRequested()
+        return probingDataSender.sendProbing(mediaSsrcs, numBytes, null)
+    }
 
     override fun onOutgoingPacket(handler: PacketHandler) {
         outgoingPacketHandler = handler
